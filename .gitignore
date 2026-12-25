@@ -1,0 +1,28 @@
+# Build artifacts
+build/
+build-*/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.ko
+*.out
+*.elf
+*.bin
+*.dtb
+*.fit
+*.kev
+trace.dat
+compile_commands.json
+
+# Runtime / scratch files
+majflt_probe.bin
+*.tmp
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
