@@ -1,0 +1,25 @@
+/*
+ * Paste these two nodes inside the root `/ { ... };` block of virt-custom.dts
+ * (right before the final `};`).
+ *
+ * Address choice: QEMU ARM64 `virt` with `-m 512M` maps RAM at
+ * 0x40000000 .. 0x5fffffff. We carve out 64 KB (0x10000) near the upper end
+ * at 0x5f000000 so it never collides with the kernel Image or DTB at 0x40000000.
+ */
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        mock_sensor_mem: mock_sensor_mem@5f000000 {
+            reg = <0x00 0x5f000000 0x00 0x10000>;
+            no-map;
+        };
+    };
+
+    mock_sensor {
+        compatible = "auto,mock-sensor";
+        status = "okay";
+        memory-region = <&mock_sensor_mem>;
+    };

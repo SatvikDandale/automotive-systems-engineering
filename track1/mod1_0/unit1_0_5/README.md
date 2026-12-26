@@ -10,23 +10,47 @@
 
 ## 1. Mental Model & Theory
 
-1. **ARMv8-A Exception Levels (Privilege Rings):**
-   - **EL0:** Unprivileged userspace applications.
-   - **EL1:** OS kernel (Linux, QNX Neutrino).
-   - **EL2:** Type-1 Hypervisor (QNX Hypervisor, Xen, KVM) controlling Stage-2 memory & virtual IRQs.
-   - **EL3:** Secure Monitor / ARM Trusted Firmware (TF-A) — highest privilege, owns Secure Boot & PSCI power states.
-2. **Two-Stage Address Translation & SMMU:**
-   - Inside a VM, the OS kernel (EL1) translates `VA → IPA` (Intermediate Physical Address). The Hypervisor (EL2) translates `IPA → PA` (real RAM) via **Stage-2 page tables**—so a guest OS cannot even *name* another VM's RAM.
-   - **Critical catch:** Peripherals doing **DMA** (Direct Memory Access) write directly to physical RAM, **bypassing the CPU's MMU!** An **SMMU (System MMU / IOMMU)** sits between peripherals and RAM to translate/restrict DMA addresses—without it, a compromised QM guest can program a DMA engine to overwrite an ASIL guest's memory.
-3. **GICv3 / vGIC:** Generic Interrupt Controller routing hardware IRQs (SPIs/PPIs/SGIs) to specific CPU cores, and letting EL2 inject virtual interrupts into guest VMs.
-4. **MMIO, `volatile`, and Hardware Barriers:**
-   - Hardware device registers are mapped into physical address space (**MMIO**). Reading/writing them has hardware side effects (e.g., popping a FIFO or clearing an IRQ).
-   - **`volatile`** stops the *compiler* from caching or deleting a register access, **NOT** the CPU from reordering across threads! For thread safety you need `std::atomic`; for hardware ordering you need CPU barriers (`dmb`/`dsb`/`isb`, wrapped by Linux's `readl()`/`writel()`).
-5. **Board Buses (Breadth Only — No PCB Physics):**
-   - **UART:** Async serial console (early bootloader debug).
-   - **I2C / SPI:** Low-speed sensor/PMIC/EEPROM control buses (addressed in Device Tree).
-   - **eMMC / UFS:** Flash storage for bootloader & A/B rootfs.
-   - **MDIO / CSI / DSI:** Ethernet PHY config / camera / display links. *(PCIe BAR/BDF/MSI-X primer lives in Unit 1.4.2.)*
+### 1.1 ARMv8-A Exception Levels (Privilege Rings)
+- **EL0:** Unprivileged userspace applications.
+- **EL1:** OS kernel (Linux, QNX Neutrino).
+- **EL2:** Type-1 Hypervisor (QNX Hypervisor, Xen, KVM) controlling Stage-2 memory & virtual IRQs.
+- **EL3:** Secure Monitor / ARM Trusted Firmware (TF-A) — highest privilege, owns Secure Boot & PSCI power states.
+
+*(Higher number = higher privilege. A bug in EL0 crashes one app; a bug in EL1 panics the OS; a bug in EL2 breaks isolation across all VMs.)*
+
+### 1.2 Two-Stage Address Translation & SMMU
+- Inside a VM, the **CPU MMU hardware** walks two sets of page tables:
+  - **Stage-1** (configured by the guest OS at EL1): `VA → IPA` (Virtual Address → Intermediate Physical Address).
+  - **Stage-2** (configured by the hypervisor at EL2): `IPA → PA` (real RAM). A guest OS cannot even *name* another VM's physical RAM.
+- **Critical catch:** Peripherals doing **DMA** (Direct Memory Access) write directly to physical RAM, **bypassing the CPU's MMU!** An **SMMU (System MMU / IOMMU)** sits between peripherals and RAM to translate/restrict DMA addresses—without it, a compromised QM guest can program a DMA engine to overwrite an ASIL guest's memory.
+
+### 1.3 GICv3 / vGIC
+Generic Interrupt Controller routing hardware IRQs (SPIs = shared peripheral interrupts, PPIs = per-CPU private interrupts, SGIs = software-generated IPIs) to specific CPU cores, and letting EL2 inject virtual interrupts into guest VMs.
+
+### 1.4 MMIO, `volatile`, and ARMv8 Barriers
+- Hardware device registers are mapped into physical address space (**MMIO**). Reading/writing them has hardware side effects (e.g., popping a FIFO or clearing an IRQ).
+- **`volatile`** stops the *compiler* from caching, merging, or deleting a register access—**NOT** the CPU from reordering! For thread safety you need `std::atomic`; for hardware/device ordering you need CPU barriers (wrapped by Linux's `readl()`/`writel()`, which emit appropriate `dmb`-based ordering barriers on ARM64):
+  - **`dmb <domain><type>` (Data Memory Barrier):** Guarantees *visibility order* for **explicit memory accesses** (e.g., `dmb ish` across CPU cores, `dmb oshst` for stores visible to peripherals/DMA). It does **not** stall unrelated instructions or wait for prior accesses to finish.
+  - **`dsb <domain><type>` (Data Synchronization Barrier):** Stronger than `dmb`—halts **all** subsequent instructions until prior memory accesses, **cache maintenance**, and **TLB maintenance** ops in the specified domain have *completed*. *(Used after `tlbi`/cache flushes, and for Linux's `wmb()`/`mb()` on ARM64.)*
+  - **`isb` (Instruction Synchronization Barrier):** Flushes the CPU pipeline and refetches subsequent instructions so changes to **system registers** (e.g., enabling the MMU in `SCTLR_EL1` or switching `TTBR0_EL1`) take effect for the instructions that follow. Usually paired *after* `dsb` (`dsb sy; isb`), because `isb` alone doesn't wait for prior data/TLB ops to finish.
+
+*(Quick rule of thumb: `dmb` = order data between observers; `dsb` = wait until data/cache/TLB ops finish; `isb` = make system-register changes take effect in the instruction pipeline.)*
+
+### 1.5 Data Structures & Bit Mechanics Used in `main.cpp`
+Before hand-typing [main.cpp](./main.cpp), make sure these 4 idioms feel familiar:
+1. **Register-Map Struct (`Pl011Regs`):** A `struct` mirroring a hardware peripheral's byte offsets. `uint32_t reserved0[5];` skips unused offsets (5 × 4 = 20 bytes) so `FR` lands exactly at `0x18`. Always guard with `static_assert(offsetof(...))`.
+2. **Bitmasks (`1U << N`):** A single 32-bit register packs up to 32 independent boolean flags. `(1U << 5U)` creates a mask with only bit 5 set (`0b100000` = `0x20`).
+   - *Read flag:* `(reg & mask) != 0U`
+   - *Set bit (Read-Modify-Write):* `reg = reg | mask`
+   - *Clear bit (Read-Modify-Write):* `reg = reg & ~mask`
+3. **W1C (Write-1-to-Clear):** Special interrupt-clear registers where writing a `1` clears that pending interrupt and writing `0` leaves it alone. **Never** use read-modify-write on a W1C register—write *only* the bit(s) you want to clear (`mmio_write32(uart.ICR, kIcrRxIc)`).
+   - *Real-hardware note:* On real PL011 silicon, `ICR` is **write-only** (reading it returns 0/undefined; our simulator reads `uart.ICR` back purely to verify the written bit in RAM).
+
+### 1.6 Board Buses (Breadth Only — No PCB Physics)
+- **UART:** Async serial console (early bootloader debug).
+- **I2C / SPI:** Low-speed sensor/PMIC/EEPROM control buses (addressed in Device Tree).
+- **eMMC / UFS:** Flash storage for bootloader & A/B rootfs.
+- **MDIO / CSI / DSI:** Ethernet PHY config / camera / display links. *(PCIe BAR/BDF/MSI-X primer lives in Unit 1.4.2.)*
 
 ---
 
