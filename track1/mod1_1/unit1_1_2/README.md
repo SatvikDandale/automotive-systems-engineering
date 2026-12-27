@@ -158,9 +158,9 @@ Keep these 3 production automotive boot threats sharp:
 ---
 
 ## 4. Structured Industry Codebase Reading Drill (U-Boot)
-Open `~/automotive-labs/mod1_1/u-boot/boot/image-fit-sig.c` (or on Bootlin Elixir: `https://elixir.bootlin.com/u-boot/latest/source/boot/image-fit-sig.c`) and inspect `fit_image_verify_required_sigs()` and `fit_config_verify_required_sigs()`:
+Open `~/automotive-labs/mod1_1/u-boot/boot/image-fit-sig.c` (or on Bootlin Elixir: `https://elixir.bootlin.com/u-boot/latest/source/boot/image-fit-sig.c`) and inspect `fit_image_verify_required_sigs()` (line 186) and `fit_config_verify_required_keys()` (line 469):
 1. Where does U-Boot look for the trusted public keys (inside the *untrusted* FIT image, or inside U-Boot's *control* FDT)?
-2. In `fit_config_verify_required_sigs()`, what happens if an attacker strips the `signature` node out of a FIT configuration when `required = "conf"` is set?
+2. In `fit_config_verify_required_keys()`, what happens if an attacker strips the `signature` node out of a FIT configuration when `required = "conf"` is set?
 3. Why does signing the **configuration** (which signs the hashes of both `kernel-1` and `fdt-1`) close the "mix-and-match" attack where an attacker pairs a validly signed kernel from Release 1 with a validly signed DTB from Release 2?
 
 ## Answers (Code Read + Check):

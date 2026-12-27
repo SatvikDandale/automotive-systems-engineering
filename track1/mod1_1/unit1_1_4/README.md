@@ -55,14 +55,19 @@ Your WSL2 ext4 has **930+ GB free**, and **7.4 GiB default RAM** inside WSL2 on 
 
 ### Step A — Install Yocto Host Prerequisites & Clone Scarthgap LTS
 
-**1. Install required Ubuntu 22.04 Yocto host packages (including `python3-websockets` for `wss://` hashserv!):**
+**1. Install required Ubuntu 22.04 Yocto host packages:**
 ```bash
 sudo apt update && sudo apt install -y \
   gawk wget git diffstat unzip texinfo gcc build-essential chrpath socat \
   cpio python3 python3-pip python3-pexpect xz-utils debianutils iputils-ping \
-  python3-git python3-jinja2 python3-subunit python3-websockets zstd liblz4-tool file locales
+  python3-git python3-jinja2 python3-subunit zstd liblz4-tool file locales
 sudo locale-gen en_US.UTF-8
 ```
+*(Ubuntu 22.04's `apt` ships `python3-websockets` **9.1**, which is too old for BitBake Scarthgap's `open_timeout=` kwarg in `bitbake/lib/bb/asyncrpc/client.py:93`. Install `websockets>=10.0` via `pip` instead:)*
+```bash
+python3 -m pip install --user "websockets>=10.0,<14"
+```
+*(If a stale `python3-websockets` is already installed and `bitbake-layers` still picks it up, remove it with `sudo apt remove -y python3-websockets`.)*
 
 **2. Clone `poky` (`scarthgap` branch) on native ext4:**
 ```bash
