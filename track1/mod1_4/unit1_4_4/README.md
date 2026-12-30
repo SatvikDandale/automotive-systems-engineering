@@ -15,15 +15,21 @@
 2. **Trace Proof of Fault Containment:**
    - One captured `ftrace` (`trace-cmd`) or QNX Momentics trace confirming Domain A's periodic schedule stayed intact during Domain B stress/failure.
 3. **Compact FMEA Table (4–5 Concrete Failure Modes):**
-   Fill in this engineering table for your mixed-criticality SoC architecture:
+   **Target System Architecture (Item Definition):**
+   - **SoC:** Single ARMv8-A automotive SoC (e.g., DRIVE Orin / cockpit SoC) with **GICv3/vGIC**, **SMMU**, **Hardware Watchdog / Functional Safety Island (FSI)**, and shared L3/DRAM.
+   - **EL2:** Type-1 Hypervisor (e.g., **QNX Hypervisor for Safety** / DRIVE OS Hypervisor).
+   - **Domain A (ASIL-B/D Safety VM):** **QNX Neutrino Safety OS** statically pinned to Cores `0–1`, running the periodic cluster/safety control daemon.
+   - **Domain B (QM Infotainment VM):** **Linux / AAOS** statically pinned to Cores `2–7`, using SMMU-guarded GPU/NIC + VirtIO services.
+
+   Fill in this engineering table for the architecture above:
 
    | # | Failure Mode | Potential Effect on Safety Domain (Domain A) | Detection Mechanism | Hardware / OS Containment Control | Design Safe State |
    |---|---|---|---|---|---|
-   | 1 | QM guest (Domain B) OOM / kernel panic | *(fill in)* | *(fill in)* | *(fill in)* | *(fill in)* |
-   | 2 | Compromised QM driver programs rogue DMA | *(fill in)* | *(fill in)* | *(fill in)* | *(fill in)* |
-   | 3 | Unpinned IRQ storm or driver spinlock hold on RT core | *(fill in)* | *(fill in)* | *(fill in)* | *(fill in)* |
-   | 4 | RT control daemon hangs silently (deadlock) | *(fill in)* | *(fill in)* | *(fill in)* | *(fill in)* |
-   | 5 | QM memory-bandwidth flood evicts shared L3 cache | *(fill in)* | *(fill in)* | *(fill in)* | *(fill in)* |
+   | 1 | QM guest (Domain B) OOM / kernel panic | *No Effect* | *"Virual" Watchdogs in EL2/Hypervisors* | *MMU/SMMU, CPU slicing/paritioning, etc* | *Either halted or rebooted by hypervisor* |
+   | 2 | Compromised QM driver programs rogue DMA | *No effect - SMMU catches this* | *SMMU checks with state-2 MMU page table* | *separate chip MMU* | *Interrupt/error thrown back to QM or halted* |
+   | 3 | Unpinned IRQ storm or driver spinlock hold on RT core | *No Effect* | *Temporal splicing by virtual timer in hypervisor - once timer hits, it vm exits the loading process and gives time to RT* | *With spacial partitioning, pCPUs pinned at boot by EL2, with temporarl, virtual counter* | *VM exit and given back to scheduler* |
+   | 4 | RT control daemon hangs silently (deadlock) | *Deadline "may" miss* | *Dedicated watchdogs FSI* | *Separate h/w chips for watchdogs* | *NOT SURE - if watchdog catches it, does it also halt/restart the process?* |
+   | 5 | QM memory-bandwidth flood evicts shared L3 cache | *No effect* | *Cache Coloring* | *Specific assigned cache lines per OS* | *No safe state* |
 
 4. **5-Minute Standards Breadth — FMEA vs. FTA vs. STPA:**
    - **FMEA (Bottom-Up):** Starts from component failure modes ("what if SMMU fails / driver panics?") → traces effect up to system hazard.
