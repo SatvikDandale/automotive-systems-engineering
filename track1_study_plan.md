@@ -2,6 +2,7 @@
 
 > **Target Level:** Strong architectural breadth + **SDE2/SDE3-equivalent working proficiency** (able to join an automotive OS/BSP/platform/hypervisor team, navigate production C/C++17 & Linux/QNX codebases, debug boot/driver/tail-latency faults, and reason rigorously about safety/security isolation).
 > **Learning Format:** University-style, hands-on-first (**~75%** runnable labs, debugging & structured upstream codebase reading; **~25%** architectural breadth & standards literacy; **0%** deferred specialist topics). Scratch-file & engineering-verification focused—no portfolio polish or demo videos.
+> **Primary Production Reference Architecture:** **NVIDIA DRIVE OS (Orin / Thor)** — woven into Modules 1.2–1.4 & Track 2 as short production mappings (`dma-buf`/`dma_fence` → `NvSciBuf`/`NvSciSync`/`NvSciIpc`, Type-1 Hypervisor Safety QNX VM + DRIVE Linux VM, Functional Safety Island FSI), plus a dedicated DRIVE OS deep dive later.
 > **Estimated Total Effort:** ~145–175 hours (~12–15 weeks at 10–12 hrs/week, or ~20–24 weeks at 6–8 hrs/week). *(Hardened A/B OTA & Watchdog Lifecycle is deferred to the post-Track-2 Cross-Track Finale so it integrates with middleware. Hands-on Rust / Rust-for-Linux is deferred to Track 2 alongside `iceoryx2`.)*
 > **Audit Status:** Independently reviewed and hardened against x86_64 Windows 11 (16 GB RAM) + WSL2 Ubuntu + QEMU TCG/KVM constraints.
 
@@ -36,7 +37,7 @@ The [Automotive Systems Transition Study Guide.pdf](file:///c:/Users/satvi/OneDr
    - Before Unit 1.1.4: verify `>= 80 GB` free disk, configure `%UserProfile%\.wslconfig` conservatively (e.g., `memory=8GB` or `9GB`, `swap=8GB` so Windows 11 stays responsive), mandate **Yocto's official CDN sstate mirror** (`SSTATE_MIRRORS` + `BB_HASHSERVE_UPSTREAM`), enable `INHERIT += "rm_work"`, cap `BB_NUMBER_THREADS`/`PARALLEL_MAKE`, and target `core-image-minimal` with **SysVinit** (not `systemd`).
    - *Clean fallback if disk/RAM is tight:* Run local BitBake recipe parse/`devtool` + inspect prebuilt **SOAFEE Integration Lab QEMU ARMv8** artifacts (or use a ~$1 ephemeral cloud VM for one afternoon).
 4. **QEMU TCG Timing Honesty (Module 1.2):** QEMU ARM64 TCG is 10–30× slower than native and introduces translation jitter. Use TCG-tolerant periods/hazards (e.g., **20–50 ms periodic loops**, **5–10 ms synthetic spinlock hazards**), use software/tracepoint `perf` events (`-e cpu-clock`, `-e task-clock`, `context-switches`) since TCG has no real hardware PMU overflow IRQ, and avoid `function_graph` on hot high-frequency paths.
-5. **No Physical Hardware Yet (Tier 0 = ₹0):** Complete QEMU prototypes through Track 1 first. Only consider Tier 1 hardware (RPi 4B for sample QNX Hypervisor 8.0, or RPi 5 for bare-metal QNX 8.0 + USB-UART cable) *after* hitting QEMU limits.
+5. **QEMU-First Hardware Discipline (RPi 4B Held in Reserve):** Complete QEMU prototypes through Track 1 first before touching physical boards. *(Owned Raspberry Pi 4B 4 GB is held in reserve for optional real-silicon tests after QEMU labs.)*
 6. **Verify Benchmarks & AI Code:** Audit every timing harness against `clock_getres`, `cyclictest`, preemption, compiler barriers, and sanitizers.
 
 ---
@@ -78,9 +79,9 @@ Every unit follows the **3-step rhythm** (with **incremental, minimal labs** bef
   - *Concepts:* CPU store buffers & out-of-order execution; C++17 memory model (`memory_order_relaxed`, `acquire`/`release`, `seq_cst`); cache-line false sharing (`alignas(64)`); bounded lock-free Single-Producer Single-Consumer (SPSC) ring buffers. Adding **TSan**, **`clang-tidy`**, and open-source **`cppcheck`** (noting its scope boundary vs. Cppcheck Premium's full MISRA C++:2023 matrix).
   - *Lab:* Implement a bounded, zero-allocation C++17 SPSC lock-free ring buffer (`std::atomic` acquire/release). Deliberately break it (plain non-atomic indices / `relaxed` ordering) to trigger **TSan** failure, fix it, pass `clang-tidy` + `cppcheck`, and benchmark packed vs. `alignas(64)` indices to *feel* false sharing.
 
-- **Unit 1.0.5 — ARMv8-A & Automotive SoC Hardware Literacy**
+- **Unit 1.0.5 — ARMv8-A & Automotive SoC Hardware Literacy (+ Mini-Unit 1.0.5a Bitmasking)**
   - *Concepts:* Exception levels (**EL0** apps, **EL1** OS kernel, **EL2** hypervisor, **EL3** Secure Monitor/TF-A); two-stage address translation (`VA → IPA → PA`); **MMU vs. SMMU/IOMMU** (why peripheral DMA bypasses the CPU MMU); **GICv3 / vGIC** interrupt routing; **DMA** & cache coherency; **MMIO** registers, bitfields, `volatile` vs. hardware barriers (`dsb`/`dmb`/`isb`). Breadth overview of board buses (UART, I2C, SPI, MDIO, eMMC/UFS, CSI/DSI). *(PCIe BAR/BDF/MSI-X primer lives in Module 1.4 right before VFIO/SR-IOV.)*
-  - *Lab:* Write a small C++17 MMIO register-map simulator (read-modify-write, W1C status bits, bitmask helpers, endianness) and decode real ARM PL011 UART status/control register values by hand against the datasheet.
+  - *Lab:* Completed **Mini-Unit 1.0.5a** (essential C/C++ bitmasking, set/clear/toggle/extract drills). *(Userspace `Pl011Regs` register simulator skipped as redundant after 1.0.5a; real kernel `readl`/`writel` MMIO covered directly in Module 1.2.)*
   - *Structured Codebase Reading Drill (Bootlin Elixir):* Inspect `drivers/tty/serial/amba-pl011.h` + `pl011_read()`/`pl011_write()` in `drivers/tty/serial/amba-pl011.c`. Answer 3 trace questions: (1) How are register offsets mapped to `readl`/`writel`? (2) How does the driver handle 16-bit vs. 32-bit access? (3) Where are memory barriers enforced?
 
 - **Module 1.0 Gate (Challenge Before Moving On):**
@@ -182,19 +183,17 @@ Every unit follows the **3-step rhythm** (with **incremental, minimal labs** bef
   - *Cloud Anchor:* Microservices inside a single OS—except IPC is synchronous, deterministic, priority-inheriting kernel message passing instead of HTTP/gRPC.
 
 - **Unit 1.3.2 — QNX SDP 8.0 Setup (With WSL2 `/dev/kvm`), Target Bring-Up & POSIX Portability**
-  - *Concepts:* Enabling WSL2 `nestedVirtualization=true` (`/dev/kvm`) so x86_64 QNX QEMU runs fast; QNX Everywhere free non-commercial license; `qcc` cross-compilation; POSIX portability (>2.5K open-source ports).
+  - *Concepts:* Enabling WSL2 `nestedVirtualization=true` (`/dev/kvm`) so x86_64 QNX QEMU runs fast; QNX Everywhere free non-commercial license; `qcc`/`q++` cross-compilation; QNX vs. Linux POSIX quirks (`-D_QNX_SOURCE`, `<time.h>`, `ThreadCtl(_NTO_TCTL_RUNMASK)` vs. `sched_setaffinity`).
   - *Lab:*
-    1. Activate free `myQNX` QNX Everywhere license; verify `/dev/kvm` in WSL2 (or native Windows WHPX); boot QNX 8.0 x86_64 target in QEMU (applying the QNX portal eMudhra CA fix if using QSTI `805r1` or older).
-    2. Build and deploy (`scp`/SSH) a C++17 POSIX multi-threaded producer-consumer workload (`SCHED_FIFO`/`SCHED_RR`) pinned to specific SMP cores (`ThreadCtl` / runmask).
-    3. Port one small open-source C/C++ utility using CMake/Make to experience QNX POSIX compatibility and flag quirks.
+    1. Activate free `myQNX` QNX Everywhere license; verify `/dev/kvm` in WSL2; boot QNX 8.0 x86_64 QSTI (`procnto-smp-instr`) in QEMU with `virtio-net-pci`.
+    2. Build and deploy (`scp -P 2222`) a C++17 POSIX multi-threaded producer-consumer workload (`SCHED_FIFO`) pinned to specific SMP cores (`ThreadCtl` runmask) and verify live via `pidin threads`. *(Separate open-source utility port skipped as redundant once `qnx_smp_lab.cpp` covered QNX POSIX/header quirks.)*
 
-- **Unit 1.3.3 — QNX Resource Managers, Fault Recovery & Momentics SMP Tracing**
-  - *Concepts:* How QNX builds `/dev/...` drivers purely in userspace via **Resource Managers** (`resmgr_attach`, `iofunc_*`)—direct apples-to-apples comparison with your Module 1.2 Linux char driver. Instrumented kernel (`procnto-smp-instr`) + `tracelogger` `.kev` capture → **Momentics System Profiler natively on Windows 11** (cleanest UI workflow, zero WSLg glitches).
+- **Unit 1.3.3 — QNX Resource Managers, Fault Containment & Momentics / `traceprinter` SMP Tracing**
+  - *Concepts:* How QNX builds `/dev/...` drivers purely in userspace via **Resource Managers** (`dispatch_create`, `resmgr_attach`, `iofunc_*`, `MsgReply`)—direct apples-to-apples comparison with your Module 1.2 Linux char driver. Instrumented kernel (`procnto-smp-instr`) + `tracelogger` `.kev` capture → **Momentics System Profiler standalone on Windows 11** (importing `.kev` into a General `traces` project, zero Win11 SDP duplication) + WSL2 CLI **`traceprinter`** for tight annotated slices.
   - *Lab:*
-    1. Build a minimal QNX userspace resource manager exposing `/dev/mock_sensor`. Deliberately crash/kill the driver process (`SIGSEGV`) and observe the OS stays completely alive and can respawn it (directly contrasting with your Module 1.2 Linux kernel oops!).
-    2. Capture an SMP `.kev` trace via `tracelogger`, open it in Momentics System Profiler on Windows 11, and inspect per-CPU timelines, preemption chains, and IPC stalls.
-    3. Drive the workload with a `pytest` harness checking `clock_getres`, CPU pinning, and latency outliers (explicitly documenting VM-vs-bare-metal caveats).
-  - *Structured Codebase Reading Drill:* Read QNX's official resource manager dispatch loop (`resmgr_attach`, `dispatch_block`, `iofunc_read_default`) and QNX's SMP packet-forwarding note. Answer 3 trace questions comparing every step to your Module 1.2 Linux `file_operations` path.
+    1. Build a minimal QNX userspace resource manager (`qnx_mock_sensor.c`) exposing `/dev/mock_sensor`. Deliberately crash/kill the driver process (`kill -SEGV`) and observe the OS stays completely alive and respawns cleanly (directly contrasting with your Module 1.2 Linux kernel oops!).
+    2. Capture SMP `.kev` traces via `tracelogger` (`qnx_smp.kev` + `one_cat.kev`), inspect per-CPU pinning & cross-core wakeup (`Ready CPU 1 → Running CPU 2`) in Momentics on Windows 11, and dissect one full `MSG_SENDV → SND_MESSAGE → THRUNNING → REC_MESSAGE → MSG_REPLYV → REPLY_MESSAGE` IPC chain via `traceprinter`. *(Extra SSH `pytest` wrapper skipped here—already practiced in Unit 1.2.5 and covered again in Unit 1.4.4.)*
+  - *Structured Codebase Reading Drill:* Map QNX's resource manager path (`resmgr_attach`, `io_funcs.read`, `MsgReply`) directly against Module 1.2's Linux `file_operations` path (`misc_register`/`platform_driver`, `file_operations.read`, `copy_to_user`).
 
 - **Module 1.3 Gate (Challenge Before Moving On):**
   1. Walk through the exact cost and blast radius of `read("/dev/mock_sensor")` in Linux vs. QNX (syscalls, context switches, address-space crossings, crash impact).
@@ -264,6 +263,7 @@ Every unit follows the **3-step rhythm** (with **incremental, minimal labs** bef
 - Commercial debug probes/analyzers (Lauterbach TRACE32, Vector CANoe) and commercial MISRA/QAC suites.
 - Formal schedulability proofs, Ada/SPARK formal methods, PCB/schematic/ASIC physics, and memorizing ISO clause numbers.
 - Hands-on Rust / Rust-for-Linux (explicitly deferred to Track 2 with `iceoryx2`).
+- **Queued Side-Track (Post-Module 1.4 / Gate Prep):** Standalone raw kernel/RTOS trace-reading drills (`trace-cmd`/`ftrace`, `perf`, Oops, and Momentics/`traceprinter` slices without guided annotations).
 
 ---
 
