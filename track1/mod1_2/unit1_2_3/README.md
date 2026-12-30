@@ -84,22 +84,53 @@ In `~/automotive-labs/mod1_2/unit1_2_3/`:
 1. In `~/automotive-labs/mod1_2/unit1_2_3/`, hand-type [Makefile](./Makefile), [mock_sensor_uapi.h](./mock_sensor_uapi.h), [mock_sensor.c](./mock_sensor.c), [CMakeLists.txt](./CMakeLists.txt), and [hazard_trigger.cpp](./hazard_trigger.cpp).
    - Notice `mock_sensor.c` uses **`mdelay(8)`** (busy-wait **8 ms** while holding `spin_lock_irqsave(&mdev->lock, flags)`)—we deliberately use `mdelay(8)` instead of `udelay(8000)` because ARM64's `MAX_UDELAY_MS` is 5 ms!
    - It also exposes `MOCK_SENSOR_IOC_SAFE_WORK`, which performs an **8 ms** sleepable delay (`msleep(8)`) protected by a separate `struct mutex` **without** holding the IRQ spinlock!
-2. Cross-compile the driver (`make`) and `hazard_trigger` (`cmake -B build-arm64 -G Ninja -DCMAKE_TOOLCHAIN_FILE="$HOME/automotive-labs/buildroot/output/host/share/buildroot/toolchainfile.cmake" && cmake --build build-arm64`).
-3. Reuse your Unit 1.2.2 `sensor_cli` (make sure it calls `MOCK_SENSOR_IOC_RESET` before the loop—`struct mock_sample` is binary-compatible!).
-4. Inside QEMU ARM64 (after `rmmod mock_sensor`, `wget` fresh `mock_sensor.ko` & `hazard_trigger`, `insmod mock_sensor.ko`):
+2. Cross-compile the driver and `hazard_trigger`:
+   ```bash
+   cd ~/automotive-labs/mod1_2/unit1_2_3
+   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make
+   file mock_sensor.ko
+
+   cmake -B build-arm64 -G Ninja \
+     -DCMAKE_TOOLCHAIN_FILE="$HOME/automotive-labs/buildroot/output/host/share/buildroot/toolchainfile.cmake"
+   cmake --build build-arm64
+   file build-arm64/hazard_trigger
+   ```
+3. **WSL2 Terminal 1 (serve `unit1_2_3` over HTTP):**
+   ```bash
+   cd ~/automotive-labs/mod1_2/unit1_2_3
+   python3 -m http.server 8000
+   ```
+   *(If QEMU isn't already running, boot it in WSL2 Terminal 2 with the same `qemu-system-aarch64` command from Unit 1.2.2 Step C. Reuse your Unit 1.2.2 `sensor_cli` binary already inside QEMU—`struct mock_sample` is binary-compatible!)*
+4. **Inside QEMU guest (log in as `root`):**
    ```sh
-   # 1. Baseline (no hazard):
+   # 1. Remove Unit 1.2.2's module if still loaded
+   rmmod mock_sensor 2>/dev/null || true
+
+   # 2. Bring up eth0 and pull fresh binaries
+   ip addr show eth0 | grep -q "10.0.2." || udhcpc -i eth0
+   wget -O mock_sensor.ko http://10.0.2.2:8000/mock_sensor.ko
+   wget -O hazard_trigger http://10.0.2.2:8000/build-arm64/hazard_trigger
+   chmod +x hazard_trigger
+
+   # 3. Load upgraded driver
+   insmod mock_sensor.ko
+   dmesg | tail -n 10
+
+   # 4. Baseline (no hazard):
    chrt -f 80 ./sensor_cli
 
-   # 2. Run low-priority hazard_trigger in background (holds spin_lock_irqsave for 8 ms every ~58 ms!):
+   # 5. Run low-priority hazard_trigger in background (holds spin_lock_irqsave for 8 ms every ~58 ms!):
    ./hazard_trigger --spinlock &
    chrt -f 80 ./sensor_cli
    wait
 
-   # 3. Now compare against the refactored sleepable-mutex ioctl (same 8 ms work, NO spinlock held!):
+   # 6. Now compare against the refactored sleepable-mutex ioctl (same 8 ms work, NO spinlock held!):
    ./hazard_trigger --safe &
    chrt -f 80 ./sensor_cli
    wait
+
+   # 7. Unload cleanly
+   rmmod mock_sensor && dmesg | tail -n 5
    ```
    **Observe:** Under `--spinlock`, even though `./sensor_cli` runs at **real-time `SCHED_FIFO` priority 80** and `hazard_trigger` runs at normal `SCHED_OTHER`, `max_us` jumps by **~8,000+ µs (8+ ms)**! Under `--safe`, the 8 ms spike **vanishes**!
 

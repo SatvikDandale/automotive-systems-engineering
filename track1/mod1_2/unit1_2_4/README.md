@@ -11,44 +11,48 @@
 
 ## 1. Mental Model & Theory
 
-### 1.1 Why Cloud APM / `printf` Fails in Real-Time Systems
-Adding `printk()` or `std::cout` changes timing (**Heisenbug**—serial UART output itself takes milliseconds!) and only tells you *that* a deadline was missed—never *which* kernel thread, IRQ, or spinlock stole the CPU during those 8 milliseconds.
+> **Quick 10-Second Map:** In this unit you learn three tools — **`trace-cmd`** (timeline flight recorder), **`perf`** (CPU-time profiler), and **`gdb-multiarch`** (crash-line decoder for a broken module you trigger in Step C). Read the short summaries below, then jump straight into **Step A** — the real output makes them click immediately.
+
+### 1.1 Why `printf` / Cloud Logs Fail in Real-Time Systems
+Adding `printk()` or `std::cout` changes timing (**Heisenbug** — printing to the serial console itself takes milliseconds) and only tells you *that* a deadline was missed, never *which* thread or spinlock stole the CPU.
 
 ### 1.2 Data Structures First (Per-CPU Lock-Free `ftrace` Ring Buffer)
-Why can `ftrace` record tens of thousands of kernel events per second with microsecond timestamps and almost zero interference?
-- **Per-CPU Page-Linked Ring Buffers:** Instead of one global log file behind a single mutex (which would serialize every core!), Linux allocates a **separate lock-free ring buffer per CPU** (`/sys/kernel/tracing/per_cpu/cpu0/`, `cpu1/`, ...).
-- Each buffer is a circular linked list of 4 KB pages. Recording a `sched_switch` event simply reserves a few bytes on the local CPU's current page (no cross-CPU cache bouncing!) and writes a compact binary record (`timestamp + event_id + prev_pid + next_pid`).
-- Only when you run `trace-cmd report` *after* recording does userspace merge the per-CPU rings by timestamp and pretty-print them.
+Why can `ftrace` record thousands of events per second without slowing down the system?
+- Instead of one shared log file behind a single lock (which would stall every core), Linux gives **each CPU core its own circular linked list of 4 KB pages** (`/sys/kernel/tracing/per_cpu/cpu0/`, `cpu1/`, ...).
+- Logging an event just writes a few bytes (`timestamp + event + pid`) onto the local core's buffer — no waiting on other cores.
+- Only *after* recording does `trace-cmd report` merge the per-CPU buffers in timestamp order and print them.
 
-### 1.3 `ftrace` via `trace-cmd` (Targeted Events > Firehose!)
-- Key events for RT debugging:
-  - `sched:sched_wakeup` — exact timestamp a thread became runnable (`TASK_RUNNING`).
-  - `sched:sched_switch` — exact timestamp the scheduler actually put that thread onto a CPU!
-  - `irq:irq_handler_entry` / `irq:irq_handler_exit` — hardware IRQ arrival & duration.
-  - **Wakeup Latency** = `t(sched_switch into task) - t(sched_wakeup of task)`.
-- **QEMU TCG Rule:** Never enable unfiltered `function_graph` on all kernel functions under QEMU TCG (it traces every C function call and slows emulation by 10–50×). Stick to targeted tracepoints (`-e sched:sched_wakeup -e sched:sched_switch -e irq:irq_handler_entry`) or narrow function filters (`-g mock_ioctl`).
+### 1.3 `ftrace` via `trace-cmd` (The Flight Data Recorder)
+Three events explain almost every real-time latency spike:
+- **`sched:sched_wakeup`** — *"thread just became ready to run."*
+- **`sched:sched_switch`** — *"scheduler actually put the thread onto a CPU."*
+- **`irq:irq_handler_entry` / `exit`** — *"hardware interrupt started / finished."*
+- **Wakeup Latency** = `t(sched_switch into task) - t(sched_wakeup of task)`.
 
-### 1.4 `perf` Under QEMU ARM64 TCG (Critical Caveat!)
-QEMU ARM64 TCG emulates instructions in software and has **no real hardware PMU overflow interrupts**. Plain `perf record` (which defaults to hardware `cycles`) captures **0 samples** or fails!
-Always specify **software or tracepoint events** under TCG:
+> **QEMU Tip:** Don't trace *every* kernel function (`function_graph` without a filter) under QEMU — it slows emulation 10–50×. Stick to the targeted events above.
+
+### 1.4 `perf` Under QEMU ARM64 TCG (The CPU Profiler)
+`perf` shows *which functions* burned CPU time. Plain `perf record` tries to use hardware CPU performance counters, which QEMU TCG doesn't emulate (so it captures **0 samples**). Always pass a **software event** under QEMU:
 - `perf stat -e context-switches,cpu-migrations,page-faults <cmd>`
-- `perf record -e task-clock -g <cmd>` (or `-e cpu-clock`) → `perf report --stdio`
+- `perf record -e task-clock -g <cmd>` → `perf report --stdio`
 
-### 1.5 Kernel Oops Forensics (`gdb-multiarch` / `addr2line`)
-When an EL1 driver dereferences `NULL`, Linux logs an **Oops** showing:
+### 1.5 Kernel Oops Forensics *(Preview of Step C — You Will Run This!)*
+When a kernel driver crashes (e.g., dereferences `NULL`), Linux prints an **Oops** containing the exact function and byte offset where it died:
 ```text
 Unable to handle kernel NULL pointer dereference at virtual address 0000000000000000
 ...
 pc : trigger_null_deref+0x14/0x28 [oops_demo]
 lr : oops_init+0x30/0x50 [oops_demo]
 ```
-Because our Buildroot kernel has **`CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y`**, `oops_demo.ko` contains full DWARF line numbers! On your WSL2 host:
-- **`gdb-multiarch -batch oops_demo.ko -ex "list *(trigger_null_deref+0x14)"`** jumps straight to the exact C file and line number!
-- Or with `addr2line`: grab `trigger_null_deref`'s `.text` offset via Buildroot's `aarch64-buildroot-linux-gnu-nm oops_demo.ko`, add `0x14`, and pass **`-j .text`** (crucial on relocatable `.ko` files where `.text` and `.init.text` both start at VMA `0x0`!) to `aarch64-buildroot-linux-gnu-addr2line -e oops_demo.ko -j .text -f <sum>`. *(Or simply run Linux's built-in helper `$KDIR/scripts/faddr2line oops_demo.ko trigger_null_deref+0x14`!)*
+Because our Buildroot kernel includes debug info (`CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y`), you don't need to guess — on your WSL2 host you run **one command**:
+```bash
+gdb-multiarch -batch oops_demo.ko -ex "list *(trigger_null_deref+0x14)"
+```
+and GDB prints the exact C file and line number. *(In Step C, we trigger this on a tiny throwaway module `oops_demo.ko` and decode it ourselves. `addr2line` and `scripts/faddr2line` are optional alternatives noted in Step C.)*
 
 ### 1.6 Hardware JTAG / TRACE32 & NVIDIA DRIVE OS Mapping
-- **When `ftrace`/`dmesg` goes dark:** If a driver triggers a hard deadlock with interrupts disabled (`local_irq_disable()` + infinite loop), even serial console and `ftrace` stop responding. On a real ECU bench, a **JTAG probe (Lauterbach TRACE32 / ARM DS)** halts the frozen core over dedicated debug pins and dumps the exact same `PC`/`LR` registers and RAM trace buffers post-mortem.
-- **NVIDIA DRIVE OS Mapping:** On DRIVE Orin/Thor, **NVIDIA Nsight Systems** is the production observability tool—under the hood on the Linux VM, it literally captures Linux **`ftrace` (`sched_switch`, `irq`) + `perf`** and overlays them on the exact same unified microsecond timeline as CUDA kernels, DLA inference tasks, and `NvSciSync` fence waits!
+- **When `dmesg`/`ftrace` goes dead:** If a driver freezes the CPU with interrupts disabled (`local_irq_disable()` + infinite loop), software logging stops too. On a real board, engineers plug in a **JTAG debug probe** (e.g., Lauterbach TRACE32) to halt the frozen core over physical debug pins and read `PC`/`LR` directly.
+- **NVIDIA DRIVE OS Mapping:** **NVIDIA Nsight Systems** collects Linux **`ftrace` + `perf`** on the Linux VM and overlays them on one timeline alongside GPU/DLA work and `NvSciSync` fence waits.
 
 ---
 
@@ -57,27 +61,29 @@ Because our Buildroot kernel has **`CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y`
 ### Step A — Capture & Diagnose Your 8 ms Spinlock Hazard with `trace-cmd`
 Inside QEMU ARM64 (with your Unit 1.2.3 `mock_sensor.ko` loaded, `sensor_cli`, and `hazard_trigger` available):
 ```sh
-# 1. Ensure tracefs is mounted (Buildroot minimal rootfs may not mount it at boot):
+# 1. Ensure Unit 1.2.3's driver is loaded and tracefs is mounted:
+ls /dev/mock_sensor >/dev/null 2>&1 || insmod mock_sensor.ko
 mount | grep -q tracefs || mount -t tracefs nodev /sys/kernel/tracing
 
-# 2. Record hrtimer + sched + irq trace while running the Unit 1.2.3 spinlock hazard:
-./hazard_trigger --spinlock &
-trace-cmd record -e hrtimer:hrtimer_expire_entry -e sched:sched_wakeup \
+# 2. Record timer + sched + irq trace while running the Unit 1.2.3 spinlock hazard
+#    (--count 60 keeps hazard_trigger running ~3.5 s so it overlaps trace-cmd cleanly):
+./hazard_trigger --spinlock --count 60 &
+trace-cmd record -e timer:hrtimer_expire_entry -e sched:sched_wakeup \
   -e sched:sched_switch -e irq:irq_handler_entry -- chrt -f 80 ./sensor_cli
 wait
 
 # 3. Inspect consecutive sensor_cli wakeups & hazard_trigger CPU holds:
-trace-cmd report | grep -E "sensor_cli|hazard_trigger" | tail -n 80
+trace-cmd report | grep -E "sensor_cli|hazard_trigger" | head -n 60
 ```
 **What to find in the trace (think carefully about the mechanics!):**
 1. Because `hazard_trigger` holds `mdev->lock` (the **same lock** `mock_timer_cb` acquires *before* calling `wake_up_interruptible`), `sensor_cli`'s `sched_wakeup` is delayed until `hazard_trigger` releases the spinlock! Look for consecutive `sched_wakeup` timestamps targeting `sensor_cli`: normally they arrive every **~20 ms**, but when `hazard_trigger` wins the lock you will see a **~28 ms gap** while `hazard_trigger` runs uninterrupted on CPU inside `mock_ioctl()`!
-2. **Bonus (direct `sched_wakeup → sched_switch` starvation):** Want to see a pure 8 ms `t_switch - t_wakeup` scheduler delay on an *unrelated* RT task? Pin both `cyclictest` and `hazard_trigger` to CPU 1:
+2. **Bonus (direct `sched_wakeup → sched_switch` starvation with `cyclictest`):** Run `cyclictest` pinned to CPU 1 (`-a 1`) alongside `hazard_trigger --spinlock --count 60`:
    ```sh
-   taskset -c 1 ./hazard_trigger --spinlock &
+   ./hazard_trigger --spinlock --count 60 &
    trace-cmd record -e sched:sched_wakeup -e sched:sched_switch \
      -- cyclictest -m -p 80 -a 1 -t 1 -i 20000 -l 50 -q
    wait
-   trace-cmd report | grep -E "cyclictest|hazard_trigger" | tail -n 60
+   trace-cmd report | grep -E "cyclictest|hazard_trigger" | head -n 60
    ```
    Here `cyclictest`'s `sched_wakeup` fires while `hazard_trigger` has local IRQs/preemption disabled on CPU 1—so `t(sched_switch into cyclictest) - t(sched_wakeup)` directly spans the **~8 ms** spinlock window!
 

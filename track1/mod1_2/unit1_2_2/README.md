@@ -68,7 +68,13 @@ In `~/automotive-labs/mod1_2/unit1_2_2/`:
    - `TODO 1`: Map the `reserved-memory` physical resource with `devm_ioremap()`.
    - `TODO 2`: Wake sleeping readers inside `mock_timer_cb()` with `wake_up_interruptible()`.
    - `TODO 3`: Acquire/release `mdev->lock` safely in `mock_read()` with `spin_lock_irqsave()` / `spin_unlock_irqrestore()`.
-2. Cross-compile with `make` (with clean WSL2 `$PATH`) and verify `mock_sensor.ko` builds cleanly with zero warnings!
+2. Cross-compile with clean WSL2 `$PATH` and verify `mock_sensor.ko` builds cleanly with zero warnings:
+   ```bash
+   cd ~/automotive-labs/mod1_2/unit1_2_2
+   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make
+   file mock_sensor.ko
+   ```
+   *(If you later need to rebuild from scratch, run `make clean` first.)*
 
 ### Step B — Write the Latency-Measuring Client (Mode 3: From Scratch!)
 In `~/automotive-labs/mod1_2/unit1_2_2/`, hand-type [CMakeLists.txt](./CMakeLists.txt) and write **`sensor_cli.cpp` completely from scratch** (no starter code!):
@@ -80,18 +86,62 @@ In `~/automotive-labs/mod1_2/unit1_2_2/`, hand-type [CMakeLists.txt](./CMakeList
   3. Compute end-to-end delivery latency: `int64_t delta_us = static_cast<int64_t>(now_ns - sample.ktime_ns) / 1000;`. *(Because `mock_sensor.c` records the timer's scheduled expiry `hrtimer_get_expires_ns()` on `CLOCK_MONOTONIC`, `now_ns - sample.ktime_ns` captures timer delay + lock wait + wakeup + `copy_to_user`, just like `cyclictest`!)*
   4. Track `min_us`, `sum_us`, `max_us` (and record final `sample.overruns`).
 - After the loop, print `samples=50 min_us=... avg_us=... max_us=... overruns=...`.
-- Cross-compile with Buildroot's `toolchainfile.cmake` (same `cmake` command as Unit 1.2.1).
+- Cross-compile with Buildroot's CMake toolchain:
+  ```bash
+  cd ~/automotive-labs/mod1_2/unit1_2_2
+  cmake -B build-cli -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$HOME/automotive-labs/buildroot/output/host/share/buildroot/toolchainfile.cmake"
+  cmake --build build-cli
+  file build-cli/sensor_cli
+  ```
 
 ### Step C — Run & Observe Inside QEMU ARM64
-1. Unload Unit 1.2.1's module if still loaded (`rmmod mock_sensor`), serve `~/automotive-labs/mod1_2/unit1_2_2` via `python3 -m http.server 8000`, `wget` both `mock_sensor.ko` and `sensor_cli` inside QEMU.
-2. Load and test:
-   ```sh
-   insmod mock_sensor.ko
-   dmesg | tail -n 10    # Verify MMIO mapped 0x5f000000 (64 KiB) & 20 ms hrtimer started!
-   ./sensor_cli          # Resets stale ring, takes ~1.0 s (50 x 20 ms), prints clean delivery latency!
-   ```
-3. **Verify overrun tracking:** Wait 2 seconds *after* `insmod` and run `./sensor_cli --no-reset`—observe `overruns > 0` and a huge initial `max_us` (~300,000 µs) from stale queued samples!
-4. Unload cleanly: `rmmod mock_sensor && dmesg | tail -n 5`.
+**WSL2 Terminal 1 (serve `unit1_2_2` over HTTP):**
+```bash
+cd ~/automotive-labs/mod1_2/unit1_2_2
+python3 -m http.server 8000
+```
+
+**WSL2 Terminal 2 (boot QEMU ARM64 if not already running):**
+```bash
+IMG="$HOME/automotive-labs/buildroot/output/images"
+DTB="$HOME/automotive-labs/mod1_1/unit1_1_3/virt-custom.dtb"
+
+qemu-system-aarch64 \
+  -M virt -cpu cortex-a53 -smp 2 -m 512M -nographic \
+  -kernel "$IMG/Image" \
+  -dtb "$DTB" \
+  -append "rootwait root=/dev/vda console=ttyAMA0" \
+  -drive file="$IMG/rootfs.ext4",if=none,format=raw,id=hd0 \
+  -device virtio-blk-device,drive=hd0 \
+  -netdev user,id=eth0 -device virtio-net-device,netdev=eth0
+```
+
+**Inside QEMU guest (log in as `root`):**
+```sh
+# 1. Remove Unit 1.2.1's module if still loaded
+rmmod mock_sensor 2>/dev/null || true
+
+# 2. Bring up eth0 and pull fresh binaries
+ip addr show eth0 | grep -q "10.0.2." || udhcpc -i eth0
+wget -O mock_sensor.ko http://10.0.2.2:8000/mock_sensor.ko
+wget -O sensor_cli     http://10.0.2.2:8000/build-cli/sensor_cli
+chmod +x sensor_cli
+
+# 3. Load driver & verify MMIO + 20 ms hrtimer
+insmod mock_sensor.ko
+dmesg | tail -n 10    # Verify MMIO mapped 0x5f000000 (64 KiB) & 20 ms hrtimer started!
+
+# 4. Run latency test (resets stale ring first, ~1.0 s for 50 x 20 ms)
+./sensor_cli
+
+# 5. Verify overrun tracking (wait 2 s after insmod so the 16-slot ring overflows)
+sleep 2
+./sensor_cli --no-reset   # Expect overruns > 0 and huge initial max_us (~300,000 us)!
+
+# 6. Unload cleanly
+rmmod mock_sensor && dmesg | tail -n 5
+```
 
 ---
 

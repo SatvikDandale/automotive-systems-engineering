@@ -121,7 +121,7 @@ Before we move to Module 1.3 (QNX Neutrino 8.0), we will run **Gate 1.2**:
 3. **Flawed Benchmark Audit:** Read [flawed_bench_audit.cpp](./flawed_bench_audit.cpp) and identify **at least 3 measurement bugs** that invalidate its numbers!
 
 ## Answers / Observations:
-- Idle `cyclictest` min/avg/max (µs):
-- Stressed `cyclictest` min/avg/max (µs):
+- Idle `cyclictest` min/avg/max (µs): T: 0 (  131) P:80 I:20000 C:    200 Min:    158 Act:  355 Avg:  468 Max:    1302
+- Stressed `cyclictest` min/avg/max (µs): T: 0 (  134) P:80 I:20000 C:    200 Min:    168 Act:  663 Avg:  433 Max:    3126
 - `pytest` summary (`idle` vs. `stressed` vs. `hazard` p50/p99/max):
 - Worst outlier root cause (5–10 lines backed by `ftrace`):

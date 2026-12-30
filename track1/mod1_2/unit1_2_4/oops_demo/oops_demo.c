@@ -21,7 +21,7 @@ static noinline void trigger_null_deref(void)
 	*bad_ptr = 0xDEADBEEF; /* <-- gdb-multiarch / addr2line should point RIGHT HERE! */
 }
 
-static int __init oops_init(void)
+static int __init oops_demo_init(void)
 {
 	pr_info("oops_demo: loaded (trigger=%d)\n", trigger);
 	if (trigger)
@@ -29,13 +29,13 @@ static int __init oops_init(void)
 	return 0;
 }
 
-static void __exit oops_exit(void)
+static void __exit oops_demo_exit(void)
 {
 	pr_info("oops_demo: unloaded cleanly\n");
 }
 
-module_init(oops_init);
-module_exit(oops_exit);
+module_init(oops_demo_init);
+module_exit(oops_demo_exit);
 
 MODULE_LICENSE("Dual MIT/GPL");
 MODULE_AUTHOR("Automotive Systems Lab");
